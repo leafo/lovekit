@@ -371,9 +371,11 @@ do
     hook_mouse = function(self, on_screen)
       local held = false
       local offset_x, offset_y = 0, 0
+      local passed = { }
       self:hook("mousepressed", function(original, x, y, button, is_touch, ...)
         local sx, sy = on_screen(x, y)
         if not (sx) then
+          passed[button] = true
           return original(x, y, button, is_touch, ...)
         end
         if is_touch then
@@ -391,11 +393,12 @@ do
         end
       end)
       return self:hook("mousereleased", function(original, x, y, button, is_touch, ...)
-        if held then
+        if passed[button] then
+          passed[button] = nil
+          return original(x, y, button, is_touch, ...)
+        elseif held then
           held = false
           return self:touch("touchreleased", "mouse", x - offset_x, y - offset_y, 0, 0, 1)
-        elseif not on_screen(x, y) then
-          return original(x, y, button, is_touch, ...)
         end
       end)
     end,

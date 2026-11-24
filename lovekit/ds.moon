@@ -365,10 +365,13 @@ class SecondScreen
   hook_mouse: (on_screen) =>
     held = false
     offset_x, offset_y = 0, 0
+    -- buttons whose press went to love, so their release does too
+    passed = {}
 
     @hook "mousepressed", (original, x, y, button, is_touch, ...) ->
       sx, sy = on_screen x, y
       unless sx
+        passed[button] = true
         return original x, y, button, is_touch, ...
 
       -- a real finger has already arrived as a touch
@@ -384,11 +387,12 @@ class SecondScreen
         original x, y, dx, dy, is_touch, ...
 
     @hook "mousereleased", (original, x, y, button, is_touch, ...) ->
-      if held
+      if passed[button]
+        passed[button] = nil
+        original x, y, button, is_touch, ...
+      elseif held
         held = false
         @touch "touchreleased", "mouse", x - offset_x, y - offset_y, 0, 0, 1
-      elseif not on_screen x, y
-        original x, y, button, is_touch, ...
 
   -- closes this window when the game quits, so both screens go dark
   -- together. love only closes its own. checked every frame since a game can
