@@ -5,7 +5,7 @@ import SecondScreen from require "lovekit.ds"
 {graphics: g} = love
 
 ->
-  second = SecondScreen desktop: true
+  second = SecondScreen default: "split"
 
   touches = {}
   time = 0

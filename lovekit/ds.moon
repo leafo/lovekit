@@ -1,18 +1,29 @@
 
--- the second screen of a handheld with two, like the RG DS. love makes one
--- window, this opens another through SDL2 and draws on it with love's own gl
--- context. callbacks are set on the screen the way they are on love:
+-- the second screen of a handheld with two, like the RG DS. callbacks are set
+-- on the screen the way they are on love:
 --
---   second = SecondScreen desktop: true
+--   second = SecondScreen default: "one"
 --   second.draw = -> ...
 --   second.touchpressed = (id, x, y) -> ...
 --
 --   love.load = ->
 --     second\install!
 --
--- whatever launches the game can set the LOVEKIT_SCREENS environment
--- variable: 2 opens the second screen as a window on a desktop, 1 keeps to
--- love's window anywhere
+-- the screens can be arranged a few ways, and the game draws and takes
+-- touches the same in all of them:
+--
+--   one        love's window alone, the second screen never opens
+--   split      both in love's window, the second below the first, or beside
+--              it when the display is too short. split:below and split:right
+--              pick one
+--   window     a desktop window of its own, the mouse over it is the finger
+--   display:2  fullscreen on that display, a real panel with its own touch.
+--              love makes one window, this opens another through SDL2 and
+--              draws on it with love's own gl context
+--
+-- whatever launches the game names the arrangement in the LOVEKIT_SCREENS
+-- environment variable. without it a handheld's second panel is used when
+-- one is found, otherwise the game's default
 
 {graphics: g} = love
 
@@ -83,38 +94,88 @@ desktop_layout = (main, w, h) ->
   else
     x, y, x, y + h
 
+-- the arrangement and its argument out of a string like "display:2"
+parse_arrangement = (str) ->
+  mode, arg = str\match "^(%a+):?(%w*)$"
+  arg = nil if arg == ""
+
+  valid = switch mode
+    when "one", "window"
+      not arg
+    when "split"
+      not arg or arg == "below" or arg == "right"
+    when "display"
+      arg = tonumber arg
+      arg and arg >= 1
+
+  error "bad screen arrangement: #{str}" unless valid
+  mode, arg
+
 class SecondScreen
   -- whether the screen is open and its callbacks are being called
   installed: false
 
+  -- the arrangement in use once installed: "split", "window" or "display"
+  mode: nil
+
   -- callbacks, called without self like love's:
   --   draw: this screen's frame, once for each of love's
   --   touchpressed, touchmoved, touchreleased: the touch panel, with love's
-  --     arguments. left unset, love's own callback gets the touch
+  --     arguments and the position on this screen. left unset, love's own
+  --     callback gets the touch
 
   -- opts:
-  --   desktop: open a plain window where there's no second panel, without
-  --     being asked by LOVEKIT_SCREENS. the mouse over it is the finger, with
-  --     "mouse" as the touch id
-  --   display: the panel to take, counted from 1 like love's displays
+  --   default: the arrangement when nothing else decides, "one" if left out
   --   title: the desktop window's title
   new: (@opts={}) =>
 
-  -- how many screens LOVEKIT_SCREENS asks for
-  asked_screens: =>
-    count = os.getenv "LOVEKIT_SCREENS"
-    return unless count and count != ""
-    error "bad LOVEKIT_SCREENS, expected 1 or 2: #{count}" unless count == "1" or count == "2"
-    tonumber count
-
   -- opens the screen, once love's window is open. false and the reason when
-  -- there's no second screen. close before calling love.window.setMode again
+  -- there's one screen. close before calling love.window.setMode again
   install: =>
     return true if @installed
 
-    asked = @asked_screens!
-    return false, "one screen asked for" if asked == 1
-    desktop = @opts.desktop or asked == 2
+    asked = os.getenv "LOVEKIT_SCREENS"
+    asked = nil if asked == ""
+
+    mode, arg = if asked
+      parse_arrangement asked
+    elseif display = @find_panel!
+      "display", display
+    else
+      parse_arrangement @opts.default or "one"
+
+    ok, reason = switch mode
+      when "one"
+        false, "one screen"
+      when "split"
+        @install_split arg
+      when "window"
+        @install_window!
+      when "display"
+        @install_display arg
+
+    return false, reason unless ok
+
+    @mode = mode
+    @installed = true
+    true
+
+  -- the display of a handheld's other panel, counted from 1. a handheld is
+  -- where SDL draws straight to the panels, with no desktop
+  find_panel: =>
+    return unless @reach_sdl!
+    return unless ffi.string(sdl.SDL_GetCurrentVideoDriver!) == "KMSDRM"
+    return unless sdl.SDL_GetNumVideoDisplays! >= 2
+
+    if sdl.SDL_GetWindowDisplayIndex(@main) == 0
+      2
+    else
+      1
+
+  -- love's window and gl context, for the arrangements that open a window.
+  -- false and the reason when they can't be had
+  reach_sdl: =>
+    return true if @main
 
     return false, "luajit's ffi is missing" unless has_ffi
     return false, "love 11 is needed" unless love.getVersion! == 11
@@ -126,45 +187,11 @@ class SecondScreen
     context = sdl.SDL_GL_GetCurrentContext!
     return false, "love's window isn't open" if main == nil or context == nil
 
-    w, h = pair sdl.SDL_GetWindowSize, main
-    title = @opts.title or "second screen"
-    handheld = ffi.string(sdl.SDL_GetCurrentVideoDriver!) == "KMSDRM"
+    @main, @context = main, context
+    true
 
-    window = if handheld
-      count = sdl.SDL_GetNumVideoDisplays!
-      return false, "one screen" if count < 2
-
-      ours = sdl.SDL_GetWindowDisplayIndex main
-      display = if @opts.display
-        @opts.display - 1
-      elseif ours == 0
-        1
-      else
-        0
-
-      return false, "love's window is on that screen" if display == ours
-
-      bounds = ffi.new "SDL_Rect"
-      if sdl.SDL_GetDisplayBounds(display, bounds) != 0
-        return false, sdl_error!
-
-      -- love sizes everything it draws for its own window
-      unless bounds.w == w and bounds.h == h
-        return false, "the screens aren't the same size"
-
-      sdl.SDL_CreateWindow title, bounds.x, bounds.y, bounds.w, bounds.h,
-        SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP
-    elseif desktop and love._os != "Android" and love._os != "iOS"
-      x, y, x2, y2 = desktop_layout main, w, h
-      sdl.SDL_SetWindowPosition main, x, y
-      highdpi = bit.band sdl.SDL_GetWindowFlags(main), SDL_WINDOW_ALLOW_HIGHDPI
-      sdl.SDL_CreateWindow title, x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi
-    else
-      return false, "one screen"
-
-    return false, sdl_error! if window == nil
-
-    @main, @window, @context, @handheld = main, window, context, handheld
+  -- hooks in once a window of ours is open
+  opened: (@window) =>
     @w, @h = g.getDimensions!
     @restore = {}
 
@@ -177,12 +204,149 @@ class SecondScreen
       @hook_quit!
       @present!
 
-    if handheld
-      @hook_touches!
-    else
-      @hook_mouse!
+    true
 
-    @installed = true
+  install_display: (display) =>
+    ok, reason = @reach_sdl!
+    return false, reason unless ok
+
+    if display - 1 == sdl.SDL_GetWindowDisplayIndex @main
+      return false, "love's window is on that screen"
+
+    bounds = ffi.new "SDL_Rect"
+    if sdl.SDL_GetDisplayBounds(display - 1, bounds) != 0
+      return false, sdl_error!
+
+    -- love sizes everything it draws for its own window
+    w, h = pair sdl.SDL_GetWindowSize, @main
+    unless bounds.w == w and bounds.h == h
+      return false, "the screens aren't the same size"
+
+    window = sdl.SDL_CreateWindow @opts.title or "second screen",
+      bounds.x, bounds.y, bounds.w, bounds.h,
+      SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP
+
+    return false, sdl_error! if window == nil
+
+    @opened window
+
+    -- the touch panel is this screen
+    for event in *{"touchpressed", "touchmoved", "touchreleased"}
+      @hook event, (original, ...) ->
+        if @[event]
+          @[event] ...
+        else
+          original ...
+
+    true
+
+  install_window: =>
+    ok, reason = @reach_sdl!
+    return false, reason unless ok
+
+    if ffi.string(sdl.SDL_GetCurrentVideoDriver!) == "KMSDRM"
+      return false, "no desktop to open a window on"
+
+    w, h = pair sdl.SDL_GetWindowSize, @main
+    x, y, x2, y2 = desktop_layout @main, w, h
+    sdl.SDL_SetWindowPosition @main, x, y
+    highdpi = bit.band sdl.SDL_GetWindowFlags(@main), SDL_WINDOW_ALLOW_HIGHDPI
+    window = sdl.SDL_CreateWindow @opts.title or "second screen",
+      x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi
+
+    return false, sdl_error! if window == nil
+
+    @opened window
+
+    -- love reports the mouse on either window the same way, so what's over
+    -- this one is taken out and sent on as a finger
+    @hook_mouse (x, y) ->
+      return x, y if sdl.SDL_GetMouseFocus! == @window
+
+    true
+
+  -- both screens in love's window. a window grows to hold the second one,
+  -- a fullscreen display is cut in half. every size love reports becomes one
+  -- screen's, so the game lays out for a screen and not the window
+  install_split: (side) =>
+    w, h, flags = love.window.getMode!
+    desktop_w, desktop_h = love.window.getDesktopDimensions flags.display
+
+    -- a window that already covers its display has nowhere to grow
+    fills = flags.fullscreen or w >= desktop_w and h >= desktop_h or
+      love._os == "Android" or love._os == "iOS" or love._os == "Web"
+
+    side or= if fills or h * 2 <= desktop_h or w * 2 > desktop_w
+      "below"
+    else
+      "right"
+
+    below = side == "below"
+
+    if fills
+      if below
+        h = math.floor h / 2
+      else
+        w = math.floor w / 2
+    else
+      flags.x, flags.y = nil
+      unless love.window.setMode below and w or w * 2, below and h * 2 or h, flags
+        return false, "the window can't be made bigger"
+
+    @w, @h = w, h
+    @x, @y = if below then 0, h else w, 0
+    @restore = {}
+
+    sizes = {
+      getWidth: -> @w
+      getHeight: -> @h
+      getDimensions: -> @w, @h
+      getPixelWidth: -> @w * g.getDPIScale!
+      getPixelHeight: -> @h * g.getDPIScale!
+      getPixelDimensions: -> @w * g.getDPIScale!, @h * g.getDPIScale!
+    }
+
+    for name, fn in pairs sizes
+      original = g[name]
+      table.insert @restore, -> g[name] = original
+      g[name] = fn
+
+    -- this screen is drawn over its part of the frame before it goes out
+    present = g.present
+    table.insert @restore, -> g.present = present
+    g.present = (...) ->
+      @present_split!
+      present ...
+
+    inside = (x, y) ->
+      x, y = x - @x, y - @y
+      return x, y if x >= 0 and y >= 0 and x < @w and y < @h
+
+    -- touch id to true for the fingers that came down on this screen
+    fingers = {}
+
+    @hook "touchpressed", (original, id, x, y, ...) ->
+      sx, sy = inside x, y
+      if sx
+        fingers[id] = true
+        @touch "touchpressed", id, sx, sy, ...
+      else
+        original id, x, y, ...
+
+    @hook "touchmoved", (original, id, x, y, ...) ->
+      if fingers[id]
+        @touch "touchmoved", id, x - @x, y - @y, ...
+      else
+        original id, x, y, ...
+
+    @hook "touchreleased", (original, id, x, y, ...) ->
+      if fingers[id]
+        fingers[id] = nil
+        @touch "touchreleased", id, x - @x, y - @y, ...
+      else
+        original id, x, y, ...
+
+    @hook_mouse inside
     true
 
   -- replaces one of love's event handlers until the screen closes
@@ -196,39 +360,35 @@ class SecondScreen
     handler = @[event] or love[event]
     handler ... if handler
 
-  -- a handheld's touch panel is this screen
-  hook_touches: =>
-    for event in *{"touchpressed", "touchmoved", "touchreleased"}
-      @hook event, (original, ...) ->
-        if @[event]
-          @[event] ...
-        else
-          original ...
-
-  -- the mouse over a desktop window is the finger. love reports clicks on
-  -- either window the same way, so the ones over this one are taken out
-  hook_mouse: =>
+  -- the mouse on this screen is a finger, with "mouse" as the touch id.
+  -- on_screen gives the position on this screen of a mouse that's over it
+  hook_mouse: (on_screen) =>
     held = false
+    offset_x, offset_y = 0, 0
 
-    @hook "mousepressed", (original, x, y, ...) ->
-      held = sdl.SDL_GetMouseFocus! == @window
+    @hook "mousepressed", (original, x, y, button, is_touch, ...) ->
+      sx, sy = on_screen x, y
+      unless sx
+        return original x, y, button, is_touch, ...
+
+      -- a real finger has already arrived as a touch
+      return if is_touch
+      held = true
+      offset_x, offset_y = x - sx, y - sy
+      @touch "touchpressed", "mouse", sx, sy, 0, 0, 1
+
+    @hook "mousemoved", (original, x, y, dx, dy, is_touch, ...) ->
       if held
-        @touch "touchpressed", "mouse", x, y, 0, 0, 1
-      else
-        original x, y, ...
+        @touch "touchmoved", "mouse", x - offset_x, y - offset_y, dx, dy, 1
+      elseif not on_screen x, y
+        original x, y, dx, dy, is_touch, ...
 
-    @hook "mousemoved", (original, x, y, dx, dy, ...) ->
-      if held
-        @touch "touchmoved", "mouse", x, y, dx, dy, 1
-      elseif sdl.SDL_GetMouseFocus! != @window
-        original x, y, dx, dy, ...
-
-    @hook "mousereleased", (original, x, y, ...) ->
+    @hook "mousereleased", (original, x, y, button, is_touch, ...) ->
       if held
         held = false
-        @touch "touchreleased", "mouse", x, y, 0, 0, 1
-      else
-        original x, y, ...
+        @touch "touchreleased", "mouse", x - offset_x, y - offset_y, 0, 0, 1
+      elseif not on_screen x, y
+        original x, y, button, is_touch, ...
 
   -- closes this window when the game quits, so both screens go dark
   -- together. love only closes its own. checked every frame since a game can
@@ -247,31 +407,64 @@ class SecondScreen
 
     love.quit = @quit
 
-  present: =>
-    fn = @draw
-    return unless fn and @window
+  -- clean state, a cleared target, then the game's draw callback. the error
+  -- is returned so the caller can put its target back first
+  run_draw: =>
+    g.push "all"
+    g.origin!
+    g.clear g.getBackgroundColor!
+    ok, err = xpcall @draw, debug.traceback
+    g.pop!
+    ok, err
 
-    @match_size! unless @handheld
+  present: =>
+    return unless @draw and @window
+
+    @match_size! if @mode == "window"
 
     if sdl.SDL_GL_MakeCurrent(@window, @context) != 0
       print "second screen: #{sdl_error!}"
       @close!
       return
 
-    g.push "all"
-    g.origin!
-    g.clear g.getBackgroundColor!
+    ok, err = @run_draw!
 
-    ok, err = xpcall fn, debug.traceback
-
-    g.pop!
     g.flushBatch!
     sdl.SDL_GL_SwapWindow @window
     sdl.SDL_GL_MakeCurrent @main, @context
 
     error err, 0 unless ok
 
-    @pace! unless @handheld
+    @pace! if @mode == "window"
+
+  -- drawn to a canvas so the game's own scissors, origin and canvases work
+  -- as they do on a screen, then put over this screen's part of the window.
+  -- that happens every frame, with the last frame when there's no draw
+  -- callback, so nothing the first screen draws past its edge is ever seen
+  present_split: =>
+    unless @canvas
+      @canvas = g.newCanvas @w, @h
+      g.push "all"
+      g.setCanvas @canvas
+      g.clear g.getBackgroundColor!
+      g.pop!
+
+    ok, err = true
+
+    g.push "all"
+    if @draw
+      g.setCanvas @canvas
+      ok, err = @run_draw!
+    g.setCanvas!
+    g.origin!
+    g.setScissor!
+    g.setShader!
+    g.setColor 1, 1, 1, 1
+    g.setBlendMode "replace", "premultiplied"
+    g.draw @canvas, @x, @y
+    g.pop!
+
+    error err, 0 unless ok
 
   -- a desktop stops waiting for the display once the windows take turns, so
   -- the frame is held to the refresh rate here. a handheld's panels each
@@ -298,13 +491,19 @@ class SecondScreen
   close: =>
     return unless @installed
     @installed = false
+    @mode = nil
 
     fn! for fn in *@restore
     @restore_quit! if @restore_quit
     @quit = nil
 
-    sdl.SDL_GL_MakeCurrent @main, @context
-    sdl.SDL_DestroyWindow @window
-    @window = nil
+    if @canvas
+      @canvas\release!
+      @canvas = nil
 
-{ :SecondScreen }
+    if @window
+      sdl.SDL_GL_MakeCurrent @main, @context
+      sdl.SDL_DestroyWindow @window
+      @window = nil
+
+{ :SecondScreen, :parse_arrangement }

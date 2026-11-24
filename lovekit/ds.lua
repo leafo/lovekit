@@ -71,30 +71,92 @@ desktop_layout = function(main, w, h)
     return x, y, x, y + h
   end
 end
+local parse_arrangement
+parse_arrangement = function(str)
+  local mode, arg = str:match("^(%a+):?(%w*)$")
+  if arg == "" then
+    arg = nil
+  end
+  local valid
+  local _exp_0 = mode
+  if "one" == _exp_0 or "window" == _exp_0 then
+    valid = not arg
+  elseif "split" == _exp_0 then
+    valid = not arg or arg == "below" or arg == "right"
+  elseif "display" == _exp_0 then
+    arg = tonumber(arg)
+    valid = arg and arg >= 1
+  end
+  if not (valid) then
+    error("bad screen arrangement: " .. tostring(str))
+  end
+  return mode, arg
+end
 local SecondScreen
 do
   local _class_0
   local _base_0 = {
     installed = false,
-    asked_screens = function(self)
-      local count = os.getenv("LOVEKIT_SCREENS")
-      if not (count and count ~= "") then
-        return 
-      end
-      if not (count == "1" or count == "2") then
-        error("bad LOVEKIT_SCREENS, expected 1 or 2: " .. tostring(count))
-      end
-      return tonumber(count)
-    end,
+    mode = nil,
     install = function(self)
       if self.installed then
         return true
       end
-      local asked = self:asked_screens()
-      if asked == 1 then
-        return false, "one screen asked for"
+      local asked = os.getenv("LOVEKIT_SCREENS")
+      if asked == "" then
+        asked = nil
       end
-      local desktop = self.opts.desktop or asked == 2
+      local mode, arg
+      if asked then
+        mode, arg = parse_arrangement(asked)
+      else
+        do
+          local display = self:find_panel()
+          if display then
+            mode, arg = "display", display
+          else
+            mode, arg = parse_arrangement(self.opts.default or "one")
+          end
+        end
+      end
+      local ok, reason
+      local _exp_0 = mode
+      if "one" == _exp_0 then
+        ok, reason = false, "one screen"
+      elseif "split" == _exp_0 then
+        ok, reason = self:install_split(arg)
+      elseif "window" == _exp_0 then
+        ok, reason = self:install_window()
+      elseif "display" == _exp_0 then
+        ok, reason = self:install_display(arg)
+      end
+      if not (ok) then
+        return false, reason
+      end
+      self.mode = mode
+      self.installed = true
+      return true
+    end,
+    find_panel = function(self)
+      if not (self:reach_sdl()) then
+        return 
+      end
+      if not (ffi.string(sdl.SDL_GetCurrentVideoDriver()) == "KMSDRM") then
+        return 
+      end
+      if not (sdl.SDL_GetNumVideoDisplays() >= 2) then
+        return 
+      end
+      if sdl.SDL_GetWindowDisplayIndex(self.main) == 0 then
+        return 2
+      else
+        return 1
+      end
+    end,
+    reach_sdl = function(self)
+      if self.main then
+        return true
+      end
       if not (has_ffi) then
         return false, "luajit's ffi is missing"
       end
@@ -110,47 +172,11 @@ do
       if main == nil or context == nil then
         return false, "love's window isn't open"
       end
-      local w, h = pair(sdl.SDL_GetWindowSize, main)
-      local title = self.opts.title or "second screen"
-      local handheld = ffi.string(sdl.SDL_GetCurrentVideoDriver()) == "KMSDRM"
-      local window
-      if handheld then
-        local count = sdl.SDL_GetNumVideoDisplays()
-        if count < 2 then
-          return false, "one screen"
-        end
-        local ours = sdl.SDL_GetWindowDisplayIndex(main)
-        local display
-        if self.opts.display then
-          display = self.opts.display - 1
-        elseif ours == 0 then
-          display = 1
-        else
-          display = 0
-        end
-        if display == ours then
-          return false, "love's window is on that screen"
-        end
-        local bounds = ffi.new("SDL_Rect")
-        if sdl.SDL_GetDisplayBounds(display, bounds) ~= 0 then
-          return false, sdl_error()
-        end
-        if not (bounds.w == w and bounds.h == h) then
-          return false, "the screens aren't the same size"
-        end
-        window = sdl.SDL_CreateWindow(title, bounds.x, bounds.y, bounds.w, bounds.h, SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP)
-      elseif desktop and love._os ~= "Android" and love._os ~= "iOS" then
-        local x, y, x2, y2 = desktop_layout(main, w, h)
-        sdl.SDL_SetWindowPosition(main, x, y)
-        local highdpi = bit.band(sdl.SDL_GetWindowFlags(main), SDL_WINDOW_ALLOW_HIGHDPI)
-        window = sdl.SDL_CreateWindow(title, x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi)
-      else
-        return false, "one screen"
-      end
-      if window == nil then
-        return false, sdl_error()
-      end
-      self.main, self.window, self.context, self.handheld = main, window, context, handheld
+      self.main, self.context = main, context
+      return true
+    end,
+    opened = function(self, window)
+      self.window = window
       self.w, self.h = g.getDimensions()
       self.restore = { }
       local present = g.present
@@ -162,12 +188,169 @@ do
         self:hook_quit()
         return self:present()
       end
-      if handheld then
-        self:hook_touches()
-      else
-        self:hook_mouse()
+      return true
+    end,
+    install_display = function(self, display)
+      local ok, reason = self:reach_sdl()
+      if not (ok) then
+        return false, reason
       end
-      self.installed = true
+      if display - 1 == sdl.SDL_GetWindowDisplayIndex(self.main) then
+        return false, "love's window is on that screen"
+      end
+      local bounds = ffi.new("SDL_Rect")
+      if sdl.SDL_GetDisplayBounds(display - 1, bounds) ~= 0 then
+        return false, sdl_error()
+      end
+      local w, h = pair(sdl.SDL_GetWindowSize, self.main)
+      if not (bounds.w == w and bounds.h == h) then
+        return false, "the screens aren't the same size"
+      end
+      local window = sdl.SDL_CreateWindow(self.opts.title or "second screen", bounds.x, bounds.y, bounds.w, bounds.h, SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP)
+      if window == nil then
+        return false, sdl_error()
+      end
+      self:opened(window)
+      local _list_0 = {
+        "touchpressed",
+        "touchmoved",
+        "touchreleased"
+      }
+      for _index_0 = 1, #_list_0 do
+        local event = _list_0[_index_0]
+        self:hook(event, function(original, ...)
+          if self[event] then
+            return self[event](...)
+          else
+            return original(...)
+          end
+        end)
+      end
+      return true
+    end,
+    install_window = function(self)
+      local ok, reason = self:reach_sdl()
+      if not (ok) then
+        return false, reason
+      end
+      if ffi.string(sdl.SDL_GetCurrentVideoDriver()) == "KMSDRM" then
+        return false, "no desktop to open a window on"
+      end
+      local w, h = pair(sdl.SDL_GetWindowSize, self.main)
+      local x, y, x2, y2 = desktop_layout(self.main, w, h)
+      sdl.SDL_SetWindowPosition(self.main, x, y)
+      local highdpi = bit.band(sdl.SDL_GetWindowFlags(self.main), SDL_WINDOW_ALLOW_HIGHDPI)
+      local window = sdl.SDL_CreateWindow(self.opts.title or "second screen", x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi)
+      if window == nil then
+        return false, sdl_error()
+      end
+      self:opened(window)
+      self:hook_mouse(function(x, y)
+        if sdl.SDL_GetMouseFocus() == self.window then
+          return x, y
+        end
+      end)
+      return true
+    end,
+    install_split = function(self, side)
+      local w, h, flags = love.window.getMode()
+      local desktop_w, desktop_h = love.window.getDesktopDimensions(flags.display)
+      local fills = flags.fullscreen or w >= desktop_w and h >= desktop_h or love._os == "Android" or love._os == "iOS" or love._os == "Web"
+      side = side or (function()
+        if fills or h * 2 <= desktop_h or w * 2 > desktop_w then
+          return "below"
+        else
+          return "right"
+        end
+      end)()
+      local below = side == "below"
+      if fills then
+        if below then
+          h = math.floor(h / 2)
+        else
+          w = math.floor(w / 2)
+        end
+      else
+        flags.x, flags.y = nil
+        if not (love.window.setMode(below and w or w * 2, below and h * 2 or h, flags)) then
+          return false, "the window can't be made bigger"
+        end
+      end
+      self.w, self.h = w, h
+      if below then
+        self.x, self.y = 0, h
+      else
+        self.x, self.y = w, 0
+      end
+      self.restore = { }
+      local sizes = {
+        getWidth = function()
+          return self.w
+        end,
+        getHeight = function()
+          return self.h
+        end,
+        getDimensions = function()
+          return self.w, self.h
+        end,
+        getPixelWidth = function()
+          return self.w * g.getDPIScale()
+        end,
+        getPixelHeight = function()
+          return self.h * g.getDPIScale()
+        end,
+        getPixelDimensions = function()
+          return self.w * g.getDPIScale(), self.h * g.getDPIScale()
+        end
+      }
+      for name, fn in pairs(sizes) do
+        local original = g[name]
+        table.insert(self.restore, function()
+          g[name] = original
+        end)
+        g[name] = fn
+      end
+      local present = g.present
+      table.insert(self.restore, function()
+        g.present = present
+      end)
+      g.present = function(...)
+        self:present_split()
+        return present(...)
+      end
+      local inside
+      inside = function(x, y)
+        x, y = x - self.x, y - self.y
+        if x >= 0 and y >= 0 and x < self.w and y < self.h then
+          return x, y
+        end
+      end
+      local fingers = { }
+      self:hook("touchpressed", function(original, id, x, y, ...)
+        local sx, sy = inside(x, y)
+        if sx then
+          fingers[id] = true
+          return self:touch("touchpressed", id, sx, sy, ...)
+        else
+          return original(id, x, y, ...)
+        end
+      end)
+      self:hook("touchmoved", function(original, id, x, y, ...)
+        if fingers[id] then
+          return self:touch("touchmoved", id, x - self.x, y - self.y, ...)
+        else
+          return original(id, x, y, ...)
+        end
+      end)
+      self:hook("touchreleased", function(original, id, x, y, ...)
+        if fingers[id] then
+          fingers[id] = nil
+          return self:touch("touchreleased", id, x - self.x, y - self.y, ...)
+        else
+          return original(id, x, y, ...)
+        end
+      end)
+      self:hook_mouse(inside)
       return true
     end,
     hook = function(self, event, fn)
@@ -185,46 +368,34 @@ do
         return handler(...)
       end
     end,
-    hook_touches = function(self)
-      local _list_0 = {
-        "touchpressed",
-        "touchmoved",
-        "touchreleased"
-      }
-      for _index_0 = 1, #_list_0 do
-        local event = _list_0[_index_0]
-        self:hook(event, function(original, ...)
-          if self[event] then
-            return self[event](...)
-          else
-            return original(...)
-          end
-        end)
-      end
-    end,
-    hook_mouse = function(self)
+    hook_mouse = function(self, on_screen)
       local held = false
-      self:hook("mousepressed", function(original, x, y, ...)
-        held = sdl.SDL_GetMouseFocus() == self.window
+      local offset_x, offset_y = 0, 0
+      self:hook("mousepressed", function(original, x, y, button, is_touch, ...)
+        local sx, sy = on_screen(x, y)
+        if not (sx) then
+          return original(x, y, button, is_touch, ...)
+        end
+        if is_touch then
+          return 
+        end
+        held = true
+        offset_x, offset_y = x - sx, y - sy
+        return self:touch("touchpressed", "mouse", sx, sy, 0, 0, 1)
+      end)
+      self:hook("mousemoved", function(original, x, y, dx, dy, is_touch, ...)
         if held then
-          return self:touch("touchpressed", "mouse", x, y, 0, 0, 1)
-        else
-          return original(x, y, ...)
+          return self:touch("touchmoved", "mouse", x - offset_x, y - offset_y, dx, dy, 1)
+        elseif not on_screen(x, y) then
+          return original(x, y, dx, dy, is_touch, ...)
         end
       end)
-      self:hook("mousemoved", function(original, x, y, dx, dy, ...)
-        if held then
-          return self:touch("touchmoved", "mouse", x, y, dx, dy, 1)
-        elseif sdl.SDL_GetMouseFocus() ~= self.window then
-          return original(x, y, dx, dy, ...)
-        end
-      end)
-      return self:hook("mousereleased", function(original, x, y, ...)
+      return self:hook("mousereleased", function(original, x, y, button, is_touch, ...)
         if held then
           held = false
-          return self:touch("touchreleased", "mouse", x, y, 0, 0, 1)
-        else
-          return original(x, y, ...)
+          return self:touch("touchreleased", "mouse", x - offset_x, y - offset_y, 0, 0, 1)
+        elseif not on_screen(x, y) then
+          return original(x, y, button, is_touch, ...)
         end
       end)
     end,
@@ -247,12 +418,19 @@ do
       end
       love.quit = self.quit
     end,
+    run_draw = function(self)
+      g.push("all")
+      g.origin()
+      g.clear(g.getBackgroundColor())
+      local ok, err = xpcall(self.draw, debug.traceback)
+      g.pop()
+      return ok, err
+    end,
     present = function(self)
-      local fn = self.draw
-      if not (fn and self.window) then
+      if not (self.draw and self.window) then
         return 
       end
-      if not (self.handheld) then
+      if self.mode == "window" then
         self:match_size()
       end
       if sdl.SDL_GL_MakeCurrent(self.window, self.context) ~= 0 then
@@ -260,19 +438,41 @@ do
         self:close()
         return 
       end
-      g.push("all")
-      g.origin()
-      g.clear(g.getBackgroundColor())
-      local ok, err = xpcall(fn, debug.traceback)
-      g.pop()
+      local ok, err = self:run_draw()
       g.flushBatch()
       sdl.SDL_GL_SwapWindow(self.window)
       sdl.SDL_GL_MakeCurrent(self.main, self.context)
       if not (ok) then
         error(err, 0)
       end
-      if not (self.handheld) then
+      if self.mode == "window" then
         return self:pace()
+      end
+    end,
+    present_split = function(self)
+      if not (self.canvas) then
+        self.canvas = g.newCanvas(self.w, self.h)
+        g.push("all")
+        g.setCanvas(self.canvas)
+        g.clear(g.getBackgroundColor())
+        g.pop()
+      end
+      local ok, err = true
+      g.push("all")
+      if self.draw then
+        g.setCanvas(self.canvas)
+        ok, err = self:run_draw()
+      end
+      g.setCanvas()
+      g.origin()
+      g.setScissor()
+      g.setShader()
+      g.setColor(1, 1, 1, 1)
+      g.setBlendMode("replace", "premultiplied")
+      g.draw(self.canvas, self.x, self.y)
+      g.pop()
+      if not (ok) then
+        return error(err, 0)
       end
     end,
     pace = function(self)
@@ -305,6 +505,7 @@ do
         return 
       end
       self.installed = false
+      self.mode = nil
       local _list_0 = self.restore
       for _index_0 = 1, #_list_0 do
         local fn = _list_0[_index_0]
@@ -314,9 +515,15 @@ do
         self:restore_quit()
       end
       self.quit = nil
-      sdl.SDL_GL_MakeCurrent(self.main, self.context)
-      sdl.SDL_DestroyWindow(self.window)
-      self.window = nil
+      if self.canvas then
+        self.canvas:release()
+        self.canvas = nil
+      end
+      if self.window then
+        sdl.SDL_GL_MakeCurrent(self.main, self.context)
+        sdl.SDL_DestroyWindow(self.window)
+        self.window = nil
+      end
     end
   }
   _base_0.__index = _base_0
@@ -341,5 +548,6 @@ do
   SecondScreen = _class_0
 end
 return {
-  SecondScreen = SecondScreen
+  SecondScreen = SecondScreen,
+  parse_arrangement = parse_arrangement
 }
