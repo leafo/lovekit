@@ -23,6 +23,8 @@ load_sdl = function()
     int SDL_GetWindowDisplayIndex(SDL_Window *window);
     uint32_t SDL_GetWindowFlags(SDL_Window *window);
     void SDL_GetWindowPosition(SDL_Window *window, int *x, int *y);
+    void SDL_SetWindowPosition(SDL_Window *window, int x, int y);
+    int SDL_GetDisplayUsableBounds(int display, SDL_Rect *rect);
     void SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
     void SDL_SetWindowSize(SDL_Window *window, int w, int h);
     SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h, uint32_t flags);
@@ -51,15 +53,48 @@ pair = function(fn, window)
   fn(window, a, b)
   return a[0], b[0]
 end
+local desktop_layout
+desktop_layout = function(main, w, h)
+  local x, y = pair(sdl.SDL_GetWindowPosition, main)
+  local area = ffi.new("SDL_Rect")
+  if sdl.SDL_GetDisplayUsableBounds(sdl.SDL_GetWindowDisplayIndex(main), area) ~= 0 then
+    return x, y, x, y + h
+  end
+  local gap = 40
+  if h * 2 + gap <= area.h then
+    local top = area.y + math.floor((area.h - h * 2 - gap) / 2)
+    return x, top + gap / 2, x, top + h + gap
+  elseif w * 2 <= area.w then
+    local left = area.x + math.floor((area.w - w * 2) / 2)
+    return left, y, left + w, y
+  else
+    return x, y, x, y + h
+  end
+end
 local SecondScreen
 do
   local _class_0
   local _base_0 = {
     installed = false,
+    asked_screens = function(self)
+      local count = os.getenv("LOVEKIT_SCREENS")
+      if not (count and count ~= "") then
+        return 
+      end
+      if not (count == "1" or count == "2") then
+        error("bad LOVEKIT_SCREENS, expected 1 or 2: " .. tostring(count))
+      end
+      return tonumber(count)
+    end,
     install = function(self)
       if self.installed then
         return true
       end
+      local asked = self:asked_screens()
+      if asked == 1 then
+        return false, "one screen asked for"
+      end
+      local desktop = self.opts.desktop or asked == 2
       if not (has_ffi) then
         return false, "luajit's ffi is missing"
       end
@@ -104,10 +139,11 @@ do
           return false, "the screens aren't the same size"
         end
         window = sdl.SDL_CreateWindow(title, bounds.x, bounds.y, bounds.w, bounds.h, SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP)
-      elseif self.opts.desktop and love._os ~= "Android" and love._os ~= "iOS" then
-        local x, y = pair(sdl.SDL_GetWindowPosition, main)
+      elseif desktop and love._os ~= "Android" and love._os ~= "iOS" then
+        local x, y, x2, y2 = desktop_layout(main, w, h)
+        sdl.SDL_SetWindowPosition(main, x, y)
         local highdpi = bit.band(sdl.SDL_GetWindowFlags(main), SDL_WINDOW_ALLOW_HIGHDPI)
-        window = sdl.SDL_CreateWindow(title, x, y + h, w, h, SDL_WINDOW_OPENGL + highdpi)
+        window = sdl.SDL_CreateWindow(title, x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi)
       else
         return false, "one screen"
       end

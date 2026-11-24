@@ -9,6 +9,10 @@
 --
 --   love.load = ->
 --     second\install!
+--
+-- whatever launches the game can set the LOVEKIT_SCREENS environment
+-- variable: 2 opens the second screen as a window on a desktop, 1 keeps to
+-- love's window anywhere
 
 {graphics: g} = love
 
@@ -34,6 +38,8 @@ load_sdl = ->
     int SDL_GetWindowDisplayIndex(SDL_Window *window);
     uint32_t SDL_GetWindowFlags(SDL_Window *window);
     void SDL_GetWindowPosition(SDL_Window *window, int *x, int *y);
+    void SDL_SetWindowPosition(SDL_Window *window, int x, int y);
+    int SDL_GetDisplayUsableBounds(int display, SDL_Rect *rect);
     void SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
     void SDL_SetWindowSize(SDL_Window *window, int w, int h);
     SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h, uint32_t flags);
@@ -56,6 +62,27 @@ pair = (fn, window) ->
   fn window, a, b
   a[0], b[0]
 
+-- where two desktop windows of a size go: one above the other like the
+-- device when the display is tall enough, otherwise side by side. returns
+-- the position of love's window, then the second one's
+desktop_layout = (main, w, h) ->
+  x, y = pair sdl.SDL_GetWindowPosition, main
+  area = ffi.new "SDL_Rect"
+  if sdl.SDL_GetDisplayUsableBounds(sdl.SDL_GetWindowDisplayIndex(main), area) != 0
+    return x, y, x, y + h
+
+  -- room left for the title bars
+  gap = 40
+
+  if h * 2 + gap <= area.h
+    top = area.y + math.floor (area.h - h * 2 - gap) / 2
+    x, top + gap / 2, x, top + h + gap
+  elseif w * 2 <= area.w
+    left = area.x + math.floor (area.w - w * 2) / 2
+    left, y, left + w, y
+  else
+    x, y, x, y + h
+
 class SecondScreen
   -- whether the screen is open and its callbacks are being called
   installed: false
@@ -66,17 +93,28 @@ class SecondScreen
   --     arguments. left unset, love's own callback gets the touch
 
   -- opts:
-  --   desktop: open a plain window where there's no second panel, for
-  --     working on the game away from the device. the mouse over it is the
-  --     finger, with "mouse" as the touch id
+  --   desktop: open a plain window where there's no second panel, without
+  --     being asked by LOVEKIT_SCREENS. the mouse over it is the finger, with
+  --     "mouse" as the touch id
   --   display: the panel to take, counted from 1 like love's displays
   --   title: the desktop window's title
   new: (@opts={}) =>
+
+  -- how many screens LOVEKIT_SCREENS asks for
+  asked_screens: =>
+    count = os.getenv "LOVEKIT_SCREENS"
+    return unless count and count != ""
+    error "bad LOVEKIT_SCREENS, expected 1 or 2: #{count}" unless count == "1" or count == "2"
+    tonumber count
 
   -- opens the screen, once love's window is open. false and the reason when
   -- there's no second screen. close before calling love.window.setMode again
   install: =>
     return true if @installed
+
+    asked = @asked_screens!
+    return false, "one screen asked for" if asked == 1
+    desktop = @opts.desktop or asked == 2
 
     return false, "luajit's ffi is missing" unless has_ffi
     return false, "love 11 is needed" unless love.getVersion! == 11
@@ -116,10 +154,11 @@ class SecondScreen
 
       sdl.SDL_CreateWindow title, bounds.x, bounds.y, bounds.w, bounds.h,
         SDL_WINDOW_OPENGL + SDL_WINDOW_FULLSCREEN_DESKTOP
-    elseif @opts.desktop and love._os != "Android" and love._os != "iOS"
-      x, y = pair sdl.SDL_GetWindowPosition, main
+    elseif desktop and love._os != "Android" and love._os != "iOS"
+      x, y, x2, y2 = desktop_layout main, w, h
+      sdl.SDL_SetWindowPosition main, x, y
       highdpi = bit.band sdl.SDL_GetWindowFlags(main), SDL_WINDOW_ALLOW_HIGHDPI
-      sdl.SDL_CreateWindow title, x, y + h, w, h, SDL_WINDOW_OPENGL + highdpi
+      sdl.SDL_CreateWindow title, x2, y2, w, h, SDL_WINDOW_OPENGL + highdpi
     else
       return false, "one screen"
 
