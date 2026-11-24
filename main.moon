@@ -9,6 +9,7 @@ examples = {
   "viewport"
   "joystick"
   "controller"
+  "ds"
 }
 
 load_example = (num) ->
