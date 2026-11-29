@@ -68,6 +68,20 @@ load_sdl = ->
 
 sdl_error = -> ffi.string sdl.SDL_GetError!
 
+-- BananaOS RG DS compatibility: ensure the second panel's backlight is on when we start the game
+BANANAOS_PANEL_OFF = "/run/banana/panel-off"
+bananaos_light_panel = ->
+  file = io.open BANANAOS_PANEL_OFF
+  return unless file
+  backlight = file\read "*l"
+  file\close!
+  return unless backlight and backlight != ""
+
+  os.remove BANANAOS_PANEL_OFF
+  if power = io.open "#{backlight}/bl_power", "w"
+    power\write "0"
+    power\close!
+
 pair = (fn, window) ->
   a, b = ffi.new("int[1]"), ffi.new("int[1]")
   fn window, a, b
@@ -229,6 +243,7 @@ class SecondScreen
     return false, sdl_error! if window == nil
 
     @opened window
+    bananaos_light_panel!
 
     -- the touch panel is this screen
     for event in *{"touchpressed", "touchmoved", "touchreleased"}

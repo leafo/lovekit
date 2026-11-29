@@ -47,6 +47,27 @@ local sdl_error
 sdl_error = function()
   return ffi.string(sdl.SDL_GetError())
 end
+local BANANAOS_PANEL_OFF = "/run/banana/panel-off"
+local bananaos_light_panel
+bananaos_light_panel = function()
+  local file = io.open(BANANAOS_PANEL_OFF)
+  if not (file) then
+    return 
+  end
+  local backlight = file:read("*l")
+  file:close()
+  if not (backlight and backlight ~= "") then
+    return 
+  end
+  os.remove(BANANAOS_PANEL_OFF)
+  do
+    local power = io.open(tostring(backlight) .. "/bl_power", "w")
+    if power then
+      power:write("0")
+      return power:close()
+    end
+  end
+end
 local pair
 pair = function(fn, window)
   local a, b = ffi.new("int[1]"), ffi.new("int[1]")
@@ -211,6 +232,7 @@ do
         return false, sdl_error()
       end
       self:opened(window)
+      bananaos_light_panel()
       local _list_0 = {
         "touchpressed",
         "touchmoved",
