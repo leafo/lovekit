@@ -148,26 +148,31 @@ class SecondScreen
   install: =>
     return true if @installed
 
+    -- a mistyped arrangement stops the game with its message
     asked = os.getenv "LOVEKIT_SCREENS"
     asked = nil if asked == ""
+    mode, arg = if asked then parse_arrangement asked
+    default_mode, default_arg = parse_arrangement @opts.default or "one"
 
-    mode, arg = if asked
-      parse_arrangement asked
-    elseif display = @find_panel!
-      "display", display
-    else
-      parse_arrangement @opts.default or "one"
+    -- anything that goes wrong past here leaves the game on one screen
+    passed, ok, reason = pcall ->
+      unless mode
+        if display = @find_panel!
+          mode, arg = "display", display
+        else
+          mode, arg = default_mode, default_arg
 
-    ok, reason = switch mode
-      when "one"
-        false, "one screen"
-      when "split"
-        @install_split arg
-      when "window"
-        @install_window!
-      when "display"
-        @install_display arg
+      switch mode
+        when "one"
+          false, "one screen"
+        when "split"
+          @install_split arg
+        when "window"
+          @install_window!
+        when "display"
+          @install_display arg
 
+    return false, "second screen failed: #{ok}" unless passed
     return false, reason unless ok
 
     @mode = mode
@@ -194,11 +199,13 @@ class SecondScreen
     return false, "luajit's ffi is missing" unless has_ffi
     return false, "love 11 is needed" unless love.getVersion! == 11
 
-    ok, err = pcall load_sdl
-    return false, "SDL2 can't be reached: #{err}" unless ok
+    -- a function is only looked up when it's first called, so the calls
+    -- are part of finding out whether SDL is there
+    ok, main, context = pcall ->
+      load_sdl!
+      sdl.SDL_GL_GetCurrentWindow!, sdl.SDL_GL_GetCurrentContext!
+    return false, "SDL2 can't be reached: #{main}" unless ok
 
-    main = sdl.SDL_GL_GetCurrentWindow!
-    context = sdl.SDL_GL_GetCurrentContext!
     return false, "love's window isn't open" if main == nil or context == nil
 
     @main, @context = main, context

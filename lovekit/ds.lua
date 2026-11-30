@@ -130,26 +130,32 @@ do
       local mode, arg
       if asked then
         mode, arg = parse_arrangement(asked)
-      else
-        do
-          local display = self:find_panel()
-          if display then
-            mode, arg = "display", display
-          else
-            mode, arg = parse_arrangement(self.opts.default or "one")
+      end
+      local default_mode, default_arg = parse_arrangement(self.opts.default or "one")
+      local passed, ok, reason = pcall(function()
+        if not (mode) then
+          do
+            local display = self:find_panel()
+            if display then
+              mode, arg = "display", display
+            else
+              mode, arg = default_mode, default_arg
+            end
           end
         end
-      end
-      local ok, reason
-      local _exp_0 = mode
-      if "one" == _exp_0 then
-        ok, reason = false, "one screen"
-      elseif "split" == _exp_0 then
-        ok, reason = self:install_split(arg)
-      elseif "window" == _exp_0 then
-        ok, reason = self:install_window()
-      elseif "display" == _exp_0 then
-        ok, reason = self:install_display(arg)
+        local _exp_0 = mode
+        if "one" == _exp_0 then
+          return false, "one screen"
+        elseif "split" == _exp_0 then
+          return self:install_split(arg)
+        elseif "window" == _exp_0 then
+          return self:install_window()
+        elseif "display" == _exp_0 then
+          return self:install_display(arg)
+        end
+      end)
+      if not (passed) then
+        return false, "second screen failed: " .. tostring(ok)
       end
       if not (ok) then
         return false, reason
@@ -184,12 +190,13 @@ do
       if not (love.getVersion() == 11) then
         return false, "love 11 is needed"
       end
-      local ok, err = pcall(load_sdl)
+      local ok, main, context = pcall(function()
+        load_sdl()
+        return sdl.SDL_GL_GetCurrentWindow(), sdl.SDL_GL_GetCurrentContext()
+      end)
       if not (ok) then
-        return false, "SDL2 can't be reached: " .. tostring(err)
+        return false, "SDL2 can't be reached: " .. tostring(main)
       end
-      local main = sdl.SDL_GL_GetCurrentWindow()
-      local context = sdl.SDL_GL_GetCurrentContext()
       if main == nil or context == nil then
         return false, "love's window isn't open"
       end
